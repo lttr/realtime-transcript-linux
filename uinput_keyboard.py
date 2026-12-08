@@ -1,6 +1,7 @@
 """Kernel-level virtual keyboard via /dev/uinput (stdlib only).
 
-Used on Wayland to send the paste shortcut instead of wtype. wtype goes
+Used on Wayland to send the paste shortcut instead of wtype, and Backspace
+for the live-typing corrections in ime_typer.py. wtype goes
 through the zwp_virtual_keyboard protocol and uploads its own keymap on every
 run; on Cosmic that intermittently drops the Ctrl/Shift state (the window gets
 a bare 'v') and leaks wtype's US keymap into the session (a Czech layout
@@ -28,12 +29,13 @@ UI_DEV_DESTROY = 0x5502
 
 # linux/input-event-codes.h - physical key positions, layout-independent for
 # these keys on both us and cz(qwerty)
+KEY_BACKSPACE = 14
 KEY_ENTER = 28
 KEY_LEFTCTRL = 29
 KEY_LEFTSHIFT = 42
 KEY_V = 47
 
-_KEYS = (KEY_ENTER, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V)
+_KEYS = (KEY_BACKSPACE, KEY_ENTER, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V)
 
 # Time for libinput/the compositor to pick up a freshly created device.
 # Measured: 0.1s already delivers correctly on Cosmic; keep headroom.

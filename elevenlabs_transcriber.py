@@ -235,7 +235,7 @@ class ElevenLabsTranscriber:
             f"LOUD_RMS={LOUD_RMS:.0f}]"
         )
 
-    def transcribe_streaming(self, audio_capture, text_callback=None, stop_flag=None, language: str = "en", volume_callback=None) -> str:
+    def transcribe_streaming(self, audio_capture, text_callback=None, stop_flag=None, language: str = "en", volume_callback=None, partial_callback=None) -> str:
         """
         Perform streaming transcription via Scribe v2 Realtime WebSocket.
 
@@ -245,6 +245,7 @@ class ElevenLabsTranscriber:
             stop_flag: Shared dictionary to signal stop
             language: Language code for transcription (default: en, None for auto)
             volume_callback: Function called with audio volume level for visual indicator
+            partial_callback: Function called with the current turn's partial text
 
         Returns:
             Complete transcribed text
@@ -518,6 +519,11 @@ class ElevenLabsTranscriber:
                         text = msg.get("text", "").strip()
                         if text:
                             self.logger.debug(f"Partial: '{text[:60]}'")
+                            if partial_callback:
+                                try:
+                                    partial_callback(self._strip_audio_events(text))
+                                except Exception as e:
+                                    self.logger.error(f"Error in partial callback: {e}")
 
                     elif msg_type == "committed_transcript":
                         # With include_timestamps=true the server emits BOTH a plain

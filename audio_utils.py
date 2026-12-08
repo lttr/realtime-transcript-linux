@@ -101,6 +101,12 @@ class TextInjector:
             if missing:
                 self.logger.warning(f"X11 tools missing: {', '.join(missing)}")
 
+        # Live typing through a Wayland input method (ime_typer.py). Bound
+        # lazily on the first transcript so commands like `stop` don't grab
+        # the seat's input-method slot.
+        self._typer = None
+        self._typer_tried = False
+
         # Only very short filler words - conservative list
         self.filler_words = {'uh', 'um', 'er', 'ah', 'eh', 'uhm', 'hmm', 'hm', 'mm'}
     
@@ -142,6 +148,37 @@ class TextInjector:
             return ''
 
         return result.strip()
+
+    def _get_typer(self):
+        if self._typer_tried:
+            return self._typer
+        self._typer_tried = True
+        if not self._wayland or self.use_xdotool:
+            return None
+        try:
+            from ime_typer import LiveTyper
+            self._typer = LiveTyper(self._ukbd)
+            self.logger.info("Live typing via Wayland input method enabled")
+        except OSError as e:
+            self.logger.info(f"Input method unavailable ({e}), using clipboard paste")
+        return self._typer
+
+    def inject_partial(self, text):
+        """Stream a partial transcript into the focused field (input method
+        only; a no-op where only the clipboard paste is available)."""
+        typer = self._get_typer()
+        if not typer:
+            return
+        try:
+            typer.partial(self._clean_filler_words(text))
+        except OSError as e:
+            self.logger.warning(f"Live typing failed ({e}), back to clipboard paste")
+            self._typer = None
+
+    def close(self):
+        if self._typer:
+            self._typer.close()
+            self._typer = None
 
     def _do_inject(self, text):
         """Perform the actual text injection using clipboard + paste"""
@@ -245,7 +282,29 @@ class TextInjector:
             if has_trailing_space and not cleaned_text.endswith(' '):
                 cleaned_text += ' '
 
-            if self._wayland:
+            # "just enter" voice command: type the rest, then press Enter
+            just_enter_match = re.search(r'(.*)just\s+enter[.\s]*$', cleaned_text.strip(), re.IGNORECASE)
+            if just_enter_match:
+                preceding_text = just_enter_match.group(1).strip()
+                text_to_inject = (preceding_text + " (enter)") if preceding_text else "(enter)"
+            else:
+                text_to_inject = cleaned_text
+
+            # Live typing: the input method types whatever the partials didn't
+            # already, and hands back what it couldn't (focused app without
+            # text-input-v3) for the clipboard paste below.
+            typer = self._get_typer()
+            to_paste = text_to_inject
+            if typer:
+                try:
+                    to_paste = typer.final(text_to_inject)
+                except OSError as e:
+                    self.logger.warning(f"Live typing failed ({e}), back to clipboard paste")
+                    self._typer = None
+
+            if not to_paste.strip():
+                method = "input-method"
+            elif self._wayland:
                 # Wayland tool check
                 if not shutil.which('wl-copy'):
                     self.logger.error("wl-copy not installed (required for Wayland)")
@@ -265,25 +324,20 @@ class TextInjector:
 
             self.logger.info(f"Starting text injection ({method}): '{cleaned_text[:30]}{'...' if len(cleaned_text) > 30 else ''}'")
 
-            # Small delay for focus stability. On Wayland this is folded into
-            # the longer copy->paste settle in _do_inject.
-            if not self._wayland:
-                time.sleep(0.1)
+            if to_paste.strip():
+                # Small delay for focus stability. On Wayland this is folded into
+                # the longer copy->paste settle in _do_inject.
+                if not self._wayland:
+                    time.sleep(0.1)
+                self._do_inject(to_paste)
 
-            # Check for "just enter" command
-            just_enter_match = re.search(r'(.*)just\s+enter[.\s]*$', cleaned_text.strip(), re.IGNORECASE)
             if just_enter_match:
-                preceding_text = just_enter_match.group(1).strip()
-                text_to_inject = (preceding_text + " (enter)") if preceding_text else "(enter)"
-                self._do_inject(text_to_inject)
                 if self._wayland and self._ukbd:
                     self._ukbd.enter()
                 elif self._wayland:
                     subprocess.run(['wtype', '-k', 'Return'], check=True)
                 else:
                     subprocess.run(['xdotool', 'key', 'Return'], check=True)  # X11 support
-            else:
-                self._do_inject(cleaned_text)
 
             elapsed = time.time() - start_time
             self.logger.info(f"Text injection completed ({elapsed*1000:.0f}ms): '{cleaned_text[:30]}{'...' if len(cleaned_text) > 30 else ''}'")

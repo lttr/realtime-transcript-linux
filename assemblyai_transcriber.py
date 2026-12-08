@@ -54,6 +54,7 @@ class AssemblyAITranscriber:
         # State tracking for progressive transcription
         self.full_text = ""
         self.text_callback = None
+        self.partial_callback = None
         self.client = None
         self.recorder_process = None  # parecord subprocess
         self.is_streaming = False
@@ -165,6 +166,15 @@ class AssemblyAITranscriber:
 
             transcript = event.transcript.strip()
 
+            # Anything short of the final formatted turn is a partial: the
+            # turn's transcript so far (unformatted, so the final rewrites it)
+            if transcript and not (event.end_of_turn and event.turn_is_formatted):
+                if transcriber.partial_callback:
+                    try:
+                        transcriber.partial_callback(transcript)
+                    except Exception as e:
+                        transcriber.logger.error(f"Error in partial callback: {e}")
+
             # Only inject when we have a FINAL, FORMATTED transcript
             if transcript and event.end_of_turn and event.turn_is_formatted:
                 transcriber.logger.info(f"Final formatted transcript: '{transcript}'")
@@ -210,7 +220,7 @@ class AssemblyAITranscriber:
             pass
         self.recorder_process = None
 
-    def transcribe_streaming(self, audio_capture, text_callback=None, stop_flag=None, language: str = "en", volume_callback=None) -> str:
+    def transcribe_streaming(self, audio_capture, text_callback=None, stop_flag=None, language: str = "en", volume_callback=None, partial_callback=None) -> str:
         """
         Perform streaming transcription with progressive results
 
@@ -220,6 +230,7 @@ class AssemblyAITranscriber:
             stop_flag: Shared dictionary to signal stop
             language: Language code for transcription (default: en, None for auto)
             volume_callback: Function called with audio volume level for visual indicator
+            partial_callback: Function called with the current turn's partial text
 
         Returns:
             Complete transcribed text
@@ -232,8 +243,9 @@ class AssemblyAITranscriber:
             self.logger.error("No AssemblyAI API key available")
             return ""
 
-        # Store callback for use in event handlers
+        # Store callbacks for use in event handlers
         self.text_callback = text_callback
+        self.partial_callback = partial_callback
         self.full_text = ""
         self.last_turn_time = time.time()
         self.silence_timeout = 5.0  # Stop after 5 seconds of silence

@@ -234,7 +234,8 @@ class VoiceTranscriber:
                     text_callback=self._handle_transcription_result,
                     stop_flag=self.stop_flag,
                     language=language_code,
-                    volume_callback=self.indicator.update_level
+                    volume_callback=self.indicator.update_level,
+                    partial_callback=self.text_injector.inject_partial,
                 )
             else:  # elevenlabs
                 final_text = self.elevenlabs.transcribe_streaming(
@@ -242,7 +243,8 @@ class VoiceTranscriber:
                     text_callback=self._handle_transcription_result,
                     stop_flag=self.stop_flag,
                     language=language_code,
-                    volume_callback=self.indicator.update_level
+                    volume_callback=self.indicator.update_level,
+                    partial_callback=self.text_injector.inject_partial,
                 )
 
             elapsed = time.time() - start_time
@@ -286,6 +288,8 @@ class VoiceTranscriber:
                 start_time, time.time() - start_time, self.engine,
                 self.current_language, self.session_phrases, outcome,
             )
+            # Give the input-method slot back to the compositor
+            self.text_injector.close()
             # Show stop flash if user-initiated stop (check stop file), then hide
             was_stopped = os.path.exists(self.stop_file) or self.stop_flag.get('stop')
             if was_stopped:
