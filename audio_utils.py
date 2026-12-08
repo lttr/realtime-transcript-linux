@@ -284,7 +284,9 @@ class TextInjector:
                 cleaned_text += ' '
 
             # "just enter" voice command: type the rest, then press Enter
-            just_enter_match = re.search(r'(.*)just\s+enter[.\s]*$', cleaned_text.strip(), re.IGNORECASE)
+            # Any closing punctuation: the model may hear it as a question
+            # ("And can I just enter?") or an exclamation.
+            just_enter_match = re.search(r'(.*)\bjust\s+enter[\s.,!?]*$', cleaned_text.strip(), re.IGNORECASE)
             if just_enter_match:
                 preceding_text = just_enter_match.group(1).strip()
                 text_to_inject = (preceding_text + " (enter)") if preceding_text else "(enter)"
