@@ -236,7 +236,7 @@ class StableStreamer:
             n += 1
         wrong = self.typed[n:]
         if wrong and self.can_delete:
-            logger.debug(f"Correcting: delete {wrong!r}, type {final[n:]!r}")
+            logger.info(f"Correcting: delete {wrong!r}, type {final[n:]!r}")
             self.delete_chars(wrong)
         elif wrong:
             # Focus moved mid-turn: the typed words are in another window and
