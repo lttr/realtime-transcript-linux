@@ -58,7 +58,7 @@ graph LR
 | Protocol | WebSocket (SDK) | WebSocket (direct) |
 | Model | Streaming v3 | Scribe v2 Realtime |
 | Audio handling | Capture thread + queue, started pre-handshake | Capture thread + queue, started pre-handshake |
-| Phrase detection | Server-side turn events | Server-side VAD (1.0s silence) |
+| Phrase detection | Server-side turn events | Server-side VAD (1.3s silence) |
 | Session end | Server TerminationEvent | No mic audio above SILENCE_RMS for 5s |
 | Vocabulary priming | `keyterms_prompt` (list) | `previous_text` (context string) |
 | Latency | ~150ms partials | ~150ms partials |
@@ -83,7 +83,7 @@ sequenceDiagram
 ```
 
 ### ElevenLabs (server VAD + local audio activity)
-Audio streams continuously to the server. ElevenLabs server VAD commits transcript at phrase boundaries (1.0s silence). Session end is driven by mic audio activity alone: 5s below `audio_levels.SILENCE_RMS` and the monitor stops, which coincides with the overlay finishing its fade.
+Audio streams continuously to the server. ElevenLabs server VAD commits transcript at phrase boundaries (1.3s silence). Session end is driven by mic audio activity alone: 5s below `audio_levels.SILENCE_RMS` and the monitor stops, which coincides with the overlay finishing its fade.
 
 A capture thread owns the mic and hands chunks to the send thread through a queue. That split exists so the recorder can start *before* the WebSocket handshake - the overlay is on screen and the user is already talking while the token request and connect are still in flight, so anything captured meanwhile is buffered and flushed once the socket opens.
 
