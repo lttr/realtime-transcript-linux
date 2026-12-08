@@ -72,6 +72,8 @@ Optional stop shortcut:
 2. Speak - text appears progressively during natural pauses
 3. Stop: wait for silence or press `Ctrl+Shift+Alt+S`
 
+**Voice command:** end a phrase with "just enter" (then pause) to press Enter after it. The text before it is typed with an `(enter)` marker, e.g. "Commit and just enter" types `Commit and (enter)` and presses Enter. Any closing punctuation the model adds works (`.`, `?`, `!`, `,`). In the middle of a sentence it is ordinary text.
+
 ```bash
 ./voice_transcription.py                     # Default (ElevenLabs)
 ./voice_transcription.py --engine elevenlabs  # Use ElevenLabs
@@ -95,6 +97,8 @@ rm /tmp/voice_transcription.pid
 ```
 
 - **Text not injecting**: X11: check `xdotool`/`xsel` installed. Wayland: check `wl-copy` is installed and `/dev/uinput` is writable by your user (`getfacl /dev/uinput`); without it the paste falls back to `wtype`, which on Cosmic can type a bare `v`. Ensure target window is focused.
+- **Every session ends with "no speech detected" (ElevenLabs)**: look for `ElevenLabs WebSocket error` in the log. On 2026-12-08 ElevenLabs' server-side pause detection (`commit_strategy=vad`) broke: the server returned no text and after ~14s closed with `queue_overflow` ("audio data is being sent too frequently", which is misleading, the send rate doesn't matter). Credits and the status page were fine. Since then the app ends phrases itself after 1.3s of mic silence (`SERVER_VAD = False` in `elevenlabs_transcriber.py`).
+- **Switching back to server pause detection**: once ElevenLabs fixes it, set `SERVER_VAD = True` in `elevenlabs_transcriber.py` and dictate a few sentences. If text appears and the log has no `queue_overflow`, keep it: the server recognises speech, while the local fallback only measures loudness (a cough or keyboard noise during a pause can delay the end of a phrase). If it still fails, set it back to `False`.
 - **Poor quality**: Check microphone, reduce background noise, try the other engine.
 
 ## Security
