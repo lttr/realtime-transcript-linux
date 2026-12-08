@@ -134,6 +134,7 @@ class TextInjector:
         # Clean up extra spaces and punctuation issues
         result = re.sub(r'\s+', ' ', result)  # Multiple spaces to single space
         result = re.sub(r'\s*,\s*,\s*', ', ', result)  # Double commas
+        result = re.sub(r'^\s*[.;:]+(?=\s|$)', '', result)  # Orphan leading ". " (keeps ".NET")
         result = re.sub(r'^[,\s]+', '', result)  # Leading comma/space
         result = re.sub(r'[,\s]+$', '', result)  # Trailing comma/space
         result = re.sub(r'\s+([,.!?;:])', r'\1', result)  # Remove space before punctuation
