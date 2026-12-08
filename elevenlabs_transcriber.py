@@ -35,6 +35,18 @@ except ImportError:
 # 639-3 spellings ElevenLabs may return.
 ALLOWED_LANGS = {"cs", "ces", "cze", "en", "eng"}
 
+# Who decides where a turn ends. Server VAD (commit_strategy=vad) broke on
+# 2026-12-08: with real mic audio the server stops consuming the stream, never
+# sends a partial, and after ~228 chunks closes with a misleading
+# `queue_overflow` ("audio data is being sent too frequently"), whatever the
+# chunk rate. The same audio streams fine in the default manual mode. So we
+# commit ourselves after COMMIT_SILENCE_S of local mic silence (SILENCE_RMS).
+# Flip back to True once server VAD works again (it detects speech, not just
+# loudness, so it is the better segmenter).
+SERVER_VAD = False
+# Matches the server VAD threshold we used (see CLAUDE.md "VAD Tuning").
+COMMIT_SILENCE_S = 1.3
+
 
 class ElevenLabsTranscriber:
     """ElevenLabs Speech-to-Text API client - WebSocket streaming + HTTP fallback"""
@@ -192,6 +204,12 @@ class ElevenLabsTranscriber:
             self.logger.error(f"Czech recovery error: {e}")
             return ""
 
+    @staticmethod
+    def _is_error_message(msg):
+        """Server error frame. Not every error type contains "error" (e.g.
+        `queue_overflow`), but they all carry an `error` field."""
+        return "error" in msg.get("message_type", "") or bool(msg.get("error"))
+
     def _get_context_prompt(self):
         """Tech vocabulary as context prompt for Scribe v2 Realtime.
 
@@ -347,6 +365,7 @@ class ElevenLabsTranscriber:
                         audio_buffer.extend(data)
 
                     # Volume drives the visual indicator + silence detection
+                    volume = 0.0
                     try:
                         audio_array = np.frombuffer(data, dtype=np.int16)
                         volume = np.sqrt(np.mean(audio_array.astype(np.float32) ** 2))
@@ -358,7 +377,10 @@ class ElevenLabsTranscriber:
                     except Exception:
                         pass
 
-                    pending_chunks.put(data)
+                    # Volume rides along so the send thread can place manual
+                    # commits by audio time, not by wall clock (the handshake
+                    # backlog is drained in a burst).
+                    pending_chunks.put((data, volume))
             except Exception as e:
                 self.logger.debug(f"Capture thread error: {e}")
             finally:
@@ -393,11 +415,6 @@ class ElevenLabsTranscriber:
         # Build WebSocket URL with token auth (no headers needed)
         params = [
             f"model_id={self.model_id}",
-            "commit_strategy=vad",
-            # Modest raise from 0.7 (API default is 1.5): slow speech with short
-            # pauses no longer fragments into many "trailing-off" turns, each of
-            # which the model would otherwise punctuate with an ellipsis.
-            "vad_silence_threshold_secs=1.3",
             # Strip filler words ("um"/"uh") and disfluencies/false-starts
             # server-side. This is what removes the spurious "..." and "-"
             # artifacts the model emits for hesitant/cut-off slow speech.
@@ -413,6 +430,13 @@ class ElevenLabsTranscriber:
             f"audio_format=pcm_{self.sample_rate}",
             f"token={token}",
         ]
+        if SERVER_VAD:
+            # Modest raise from 0.7 (API default is 1.5): slow speech with short
+            # pauses no longer fragments into many "trailing-off" turns, each of
+            # which the model would otherwise punctuate with an ellipsis.
+            params += ["commit_strategy=vad",
+                       f"vad_silence_threshold_secs={COMMIT_SILENCE_S}"]
+        # else: the API default, manual commits (sent by send_audio)
         if language is not None:
             params.append(f"language_code={language}")
         ws_url = f"wss://api.elevenlabs.io/v1/speech-to-text/realtime?{'&'.join(params)}"
@@ -427,7 +451,7 @@ class ElevenLabsTranscriber:
             parsed = json.loads(first_msg)
             if parsed.get("message_type") == "session_started":
                 self.logger.info(f"ElevenLabs session started: {parsed.get('session_id')}")
-            elif "error" in parsed.get("message_type", ""):
+            elif self._is_error_message(parsed):
                 error_text = parsed.get("error", parsed.get("message_type"))
                 self.logger.error(f"ElevenLabs WebSocket error: {error_text}")
                 ws.close()
@@ -446,10 +470,15 @@ class ElevenLabsTranscriber:
             context_prompt = self._get_context_prompt()
             force_commit_interval = 10.0
             last_force_commit = time.time()
+            # Manual commits (SERVER_VAD off): commit once the audio sent so far
+            # ends in COMMIT_SILENCE_S of silence after speech. Counted in audio
+            # time from the chunks themselves.
+            speech_since_commit = False
+            silent_s = 0.0
             try:
                 while not self.stop_streaming.is_set():
-                    data = pending_chunks.get()
-                    if data is None:  # capture thread finished
+                    item = pending_chunks.get()
+                    if item is None:  # capture thread finished
                         if flush_requested.is_set():
                             # Commit whatever the server holds uncommitted. A
                             # short chunk of silence carries the commit flag.
@@ -466,6 +495,7 @@ class ElevenLabsTranscriber:
                             except Exception as e:
                                 self.logger.debug(f"Final commit send error: {e}")
                         break
+                    data, volume = item
 
                     # Force commit if no VAD commit received in a while
                     now = time.time()
@@ -473,6 +503,18 @@ class ElevenLabsTranscriber:
                         (now - last_committed_time) > force_commit_interval and
                         (now - last_force_commit) > force_commit_interval
                     )
+
+                    if not SERVER_VAD:
+                        if volume > silence_threshold:
+                            speech_since_commit = True
+                            silent_s = 0.0
+                        else:
+                            silent_s += len(data) / (self.sample_rate * self.bytes_per_sample)
+                        if speech_since_commit and silent_s >= COMMIT_SILENCE_S:
+                            should_commit = True
+                            self.logger.debug(f"Local commit after {silent_s:.1f}s of silence")
+                        if should_commit:
+                            speech_since_commit = False
 
                     # Build message
                     msg = {
@@ -487,7 +529,7 @@ class ElevenLabsTranscriber:
 
                     if should_commit:
                         last_force_commit = now
-                        self.logger.debug("Force commit (no VAD commit in 10s)")
+                        self.logger.debug("Commit sent")
 
                     try:
                         ws.send(json.dumps(msg))
@@ -584,7 +626,7 @@ class ElevenLabsTranscriber:
                         if answers_final_commit:
                             final_commit_done.set()
 
-                    elif "error" in msg_type:
+                    elif self._is_error_message(msg):
                         error_text = msg.get("error", msg_type)
                         self.logger.error(f"ElevenLabs WebSocket error: {error_text}")
                         self.stop_streaming.set()

@@ -21,7 +21,7 @@ Real-time voice transcription for Linux (GNOME + Cosmic DE). Captures speech via
 |------|------|
 | `voice_transcription.py` | Orchestrator, CLI, instance locking, engine selection |
 | `assemblyai_transcriber.py` | WebSocket streaming via SDK, own audio capture, event-driven |
-| `elevenlabs_transcriber.py` | WebSocket streaming (Scribe v2 Realtime), own audio capture, server VAD + local audio activity tracking |
+| `elevenlabs_transcriber.py` | WebSocket streaming (Scribe v2 Realtime), own audio capture, local silence commits (server VAD behind `SERVER_VAD`) + local audio activity tracking |
 | `audio_utils.py` | `is_wayland()`, `find_recorder()`, TextInjector, NotificationHelper |
 | `ime_typer.py` | Wayland input-method client + live partial streaming (`LiveTyper`, `StableStreamer`) |
 | `uinput_keyboard.py` | Stdlib `/dev/uinput` virtual keyboard for the Wayland paste/Enter keystrokes |
@@ -60,9 +60,10 @@ tail -f /tmp/voice_transcription.log        # View logs
 
 - Silence threshold: `audio_levels.SILENCE_RMS` (120 int16 RMS, local mic activity detection). Shared with the visual indicator so session silence and overlay fade agree by construction rather than by two hand-matched numbers
 - Silence timeout: 5.0s of mic silence (audio-only; chosen to coincide with the indicator's ~5s full fade-out so the session ends exactly when the overlay disappears, freeing up for the next session)
-- Server VAD silence threshold: 1.3s (ElevenLabs server-side; API default is 1.5s). A trade-off both ways: lower values fragment slow speech into "trailing-off" turns the model punctuates with ellipses, and at 1.0s a thinking pause mid-sentence split it into two turns ("the 5th. Of March"). Raised to 1.3s once live typing made commit latency cheap: most words already appear while speaking, so the wait only delays the last word or two
+- Turn commits are LOCAL for now (`SERVER_VAD = False`): server VAD (`commit_strategy=vad`) broke on 2026-12-08. With real mic audio the server never sends a partial and after ~228 chunks closes with `queue_overflow` ("audio data is being sent too frequently"). That message is misleading: it hits at the same chunk count at any send rate, and the same audio works in the default manual mode. The send thread commits after `COMMIT_SILENCE_S` (1.3s) of audio below `SILENCE_RMS` following speech, measured in audio time from the queued chunks (the handshake backlog drains in a burst, so wall clock would misplace the commit). Loudness is a cruder segmenter than server VAD: retry `SERVER_VAD = True` once ElevenLabs fixes it.
+- Commit silence: 1.3s (`COMMIT_SILENCE_S`, also the server VAD threshold when enabled; API default is 1.5s). A trade-off both ways: lower values fragment slow speech into "trailing-off" turns the model punctuates with ellipses, and at 1.0s a thinking pause mid-sentence split it into two turns ("the 5th. Of March"). Raised to 1.3s once live typing made commit latency cheap: most words already appear while speaking, so the wait only delays the last word or two
 - `no_verbatim=true`: requested in the WS URL to remove filler words + disfluencies server-side, but the `scribe_v2_realtime` model currently IGNORES it (committed text still contains "uh"/"..."). The real fix is client-side: `_clean_filler_words` in `audio_utils.py` strips filler words, ellipses (anywhere - the model punctuates pauses with `...`), and orphan leading/trailing dashes (cut-off words). Also covers the AssemblyAI engine.
-- Force commit interval: 10.0s (client-side fallback if server VAD stalls)
+- Force commit interval: 10.0s (fallback for continuous speech with no pause, or a stalled server VAD)
 - Final commit on manual stop: the server only commits after the VAD silence, so a short phrase followed by an immediate stop used to be dropped with the socket. On stop (with speech since the last commit) the monitor stops the mic, the send thread drains the backlog and sends `commit: true`, and the socket closes only once that commit's transcript was injected (4s timeout; an empty commit answers in ~250ms). AssemblyAI gets the same via the SDK's `disconnect(terminate=True)`, which waits for the final Turn.
 - Max duration: 300s
 

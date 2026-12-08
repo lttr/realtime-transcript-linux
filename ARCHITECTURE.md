@@ -34,7 +34,7 @@ graph TD
 
 ## Engine Comparison
 
-Both engines use WebSocket streaming with server-side speech detection. AssemblyAI uses its SDK's streaming client with turn-based events. ElevenLabs uses a direct WebSocket connection to Scribe v2 Realtime with server-side VAD.
+Both engines use WebSocket streaming with server-side speech detection. AssemblyAI uses its SDK's streaming client with turn-based events. ElevenLabs uses a direct WebSocket connection to Scribe v2 Realtime and commits turns itself after 1.3s of local mic silence (server VAD is switched off while it is broken, see `SERVER_VAD`).
 
 ```mermaid
 graph LR
@@ -46,7 +46,7 @@ graph LR
 
     subgraph EL[ElevenLabs - PRIMARY]
         E1[pw-record / PipeWire] ==> E2[WebSocket streaming]
-        E2 ==> E3[Server VAD commits transcript]
+        E2 ==> E3[Local silence commit]
         E3 ==> E4[Inject phrase]
     end
 
@@ -58,7 +58,7 @@ graph LR
 | Protocol | WebSocket (SDK) | WebSocket (direct) |
 | Model | Streaming v3 | Scribe v2 Realtime |
 | Audio handling | Capture thread + queue, started pre-handshake | Capture thread + queue, started pre-handshake |
-| Phrase detection | Server-side turn events | Server-side VAD (1.3s silence) |
+| Phrase detection | Server-side turn events | Client commit after 1.3s mic silence |
 | Session end | Server TerminationEvent | No mic audio above SILENCE_RMS for 5s |
 | Vocabulary priming | `keyterms_prompt` (list) | `previous_text` (context string) |
 | Latency | ~150ms partials | ~150ms partials |
@@ -82,8 +82,8 @@ sequenceDiagram
     Note over API: Session ends on TerminationEvent
 ```
 
-### ElevenLabs (server VAD + local audio activity)
-Audio streams continuously to the server. ElevenLabs server VAD commits transcript at phrase boundaries (1.3s silence). Session end is driven by mic audio activity alone: 5s below `audio_levels.SILENCE_RMS` and the monitor stops, which coincides with the overlay finishing its fade.
+### ElevenLabs (local silence commits + local audio activity)
+Audio streams continuously to the server. The send thread commits the transcript at phrase boundaries: 1.3s of audio below `audio_levels.SILENCE_RMS` after speech. Server VAD did this until it broke (`SERVER_VAD` in `elevenlabs_transcriber.py` switches it back). Session end is driven by mic audio activity alone: 5s below `audio_levels.SILENCE_RMS` and the monitor stops, which coincides with the overlay finishing its fade.
 
 A capture thread owns the mic and hands chunks to the send thread through a queue. That split exists so the recorder can start *before* the WebSocket handshake - the overlay is on screen and the user is already talking while the token request and connect are still in flight, so anything captured meanwhile is buffered and flushed once the socket opens.
 
@@ -135,7 +135,7 @@ graph LR
 Uses `pw-record` (PipeWire, current), `parecord` (PulseAudio), or `arecord` (ALSA) via subprocess. Avoids PyAudio's device enumeration complexity and build issues. More reliable with modern PipeWire stacks.
 
 ### Mic-silence session end (ElevenLabs)
-The session ends after 5s with no mic audio above `audio_levels.SILENCE_RMS`. Because the overlay fades on the same constant, the session ends exactly as the indicator disappears - the user gets an unambiguous "done, start another" signal instead of a session lingering on a trailing VAD commit. Server commit timestamps no longer gate session end; `last_committed_time` only drives the 10s force-commit fallback for a stalled server VAD.
+The session ends after 5s with no mic audio above `audio_levels.SILENCE_RMS`. Because the overlay fades on the same constant, the session ends exactly as the indicator disappears - the user gets an unambiguous "done, start another" signal instead of a session lingering on a trailing VAD commit. Server commit timestamps no longer gate session end; `last_committed_time` only drives the 10s force-commit fallback for continuous speech without a pause.
 
 ### Capture before handshake
 Both engines start the mic subprocess before any network work (token request, WebSocket connect, `client.connect()`), with a capture thread buffering into a `queue.Queue`. Previously the recorder started only after the handshake, while the overlay was already inviting the user to speak, so the first 1-3s were lost. The buffering must be a thread rather than the stdout pipe: the 64KB pipe holds only ~2s of 16kHz mono PCM before `pw-record` blocks.
